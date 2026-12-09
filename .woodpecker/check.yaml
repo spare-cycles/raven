@@ -1,0 +1,56 @@
+# The gate on every pull request and on each push to main. Replaces .github/workflows/ci.yml. The repository is public:
+# a pull request from a fork needs approval before it runs (Woodpecker's default), as the old workflow's comment wanted.
+#   check    biome and tsc (`bun run check`), then the unit tests, on bun 1.4.0.
+#   omp-e2e  pins the omp behaviour raven's wake-ups rely on, with the omp version proven (19.1.1) installed on bun 1.4.4
+#            (the pinned omp refuses an older bun); a skipped test must not read as green, so the junit report is checked.
+#   image    the Dockerfile builds. The old job also started the container and probed its health endpoint, which needs a
+#            Docker daemon the agents do not give a job: kaniko builds the image (no push) and that proves the Dockerfile.
+when:
+  - event: pull_request
+  - event: push
+    branch: main
+  - event: manual
+
+steps:
+  - name: install
+    image: oven/bun:1.4.0
+    commands:
+      - bun install --frozen-lockfile
+
+  - name: check
+    image: oven/bun:1.4.0
+    depends_on: [install]
+    commands:
+      - bun run check
+
+  - name: unit tests
+    image: oven/bun:1.4.0
+    depends_on: [install]
+    commands:
+      - bun run test
+
+  - name: omp e2e
+    image: oven/bun:1.4.4
+    depends_on: []
+    environment:
+      RAVEN_OMP_E2E: "1"
+    commands:
+      - |-
+        set -eu
+        bun install --frozen-lockfile
+        bun add -g @oh-my-pi/pi-coding-agent@19.1.1
+        export PATH="$HOME/.bun/bin:$PATH"
+        bun test test/omp.e2e.test.ts --reporter=junit --reporter-outfile="$CI_WORKSPACE/omp.xml"
+        grep -oE '<testcase [^>]*name="[^"]*"' "$CI_WORKSPACE/omp.xml"
+        if grep -q '<skipped' "$CI_WORKSPACE/omp.xml"; then echo "an omp test skipped"; exit 1; fi
+
+  - name: image builds
+    image: gcr.io/kaniko-project/executor:v1.23.2-debug
+    depends_on: []
+    commands:
+      - |-
+        /kaniko/executor \
+          --context="dir://$CI_WORKSPACE" \
+          --dockerfile="$CI_WORKSPACE/Dockerfile" \
+          --no-push \
+          --tar-path="$CI_WORKSPACE/image.tar"
